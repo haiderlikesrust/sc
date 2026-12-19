@@ -1,0 +1,43 @@
+{
+  "name": "solcode",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Solcode — a calm, in-browser AI coding studio powered by every flagship model and funded by a Solana token.",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n api,web -c yellow,cyan \"node --watch-path=server server/index.js --dev\" \"vite\"",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "claim": "node server/scripts/claim.js",
+    "claim:dry": "node server/scripts/claim.js --dry-run",
+    "typecheck": "tsc --noEmit -p web"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@lobehub/icons-static-svg": "^1.107.0",
+    "@monaco-editor/react": "^4.7.0",
+    "@pump-fun/pump-sdk": "^4.3.1",
+    "@solana/web3.js": "^1.99.0",
+    "bs58": "^6.0.0",
+    "dompurify": "^3.5.1",
+    "dotenv": "^18.0.10",
+    "express": "^4.22.3",
+    "fflate": "^0.8.4",
+    "lucide-react": "^1.94.0",
+    "marked": "^18.4.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sucrase": "^3.35.1",
+    "tweetnacl": "^1.0.3"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4"
+  }
+}
