@@ -45,6 +45,7 @@ export function ModelPicker() {
     <Popover
       up
       width={380}
+      className="menu-mp"
       trigger={(_o, toggle) => (
         <button className="chip-btn" onClick={toggle} title="Model">
           {current === 'auto' ? <Sparkles size={13} color="var(--sun)" /> : <ProviderLogo provider={flagships.find((m) => m.id === current)?.provider} id={current} size={14} bare />}

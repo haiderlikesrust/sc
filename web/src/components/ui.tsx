@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { app, useApp } from '../lib/store';
 
@@ -41,15 +41,58 @@ export function Popover({
   align = 'left',
   up = false,
   width,
+  className,
 }: {
   trigger: (open: boolean, toggle: () => void) => ReactNode;
   children: (close: () => void) => ReactNode;
   align?: 'left' | 'right';
   up?: boolean;
   width?: number;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+
+  // Keep the menu on screen: shift it sideways if it would spill past an edge, and cap its height
+  // to the room above/below the trigger (exposed as --menu-max for scrolling content).
+  useLayoutEffect(() => {
+    const el = menu.current;
+    const anchor = ref.current;
+    if (!open || !el || !anchor) return;
+    // The menu is clipped by the nearest ancestor that hides overflow (studio panels do), not just
+    // by the window, so fit it inside the intersection of the two.
+    const clipBox = () => {
+      let b = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+      for (let n = anchor.parentElement; n && n !== document.body; n = n.parentElement) {
+        const cs = getComputedStyle(n);
+        if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+          const r = n.getBoundingClientRect();
+          b = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
+          break;
+        }
+      }
+      return b;
+    };
+    const fit = () => {
+      el.style.transform = '';
+      el.style.maxWidth = '';
+      const pad = 6;
+      const box = clipBox();
+      el.style.maxWidth = `${Math.max(200, box.right - box.left - pad * 2)}px`;
+      const r = el.getBoundingClientRect();
+      let dx = 0;
+      if (r.right > box.right - pad) dx = box.right - pad - r.right;
+      if (r.left + dx < box.left + pad) dx = box.left + pad - r.left;
+      if (dx) el.style.transform = `translateX(${Math.round(dx)}px)`;
+      const a = anchor.getBoundingClientRect();
+      const room = up ? a.top - 6 - (box.top + pad) : box.bottom - pad - (a.bottom + 6);
+      el.style.setProperty('--menu-max', `${Math.max(160, Math.floor(room))}px`);
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [open, up]);
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
@@ -65,7 +108,11 @@ export function Popover({
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex' }}>
       {trigger(open, () => setOpen((o) => !o))}
       {open && (
-        <div className="menu" style={{ [align]: 0, [up ? 'bottom' : 'top']: 'calc(100% + 6px)', width } as any}>
+        <div
+          ref={menu}
+          className={`menu${className ? ' ' + className : ''}`}
+          style={{ [align]: 0, [up ? 'bottom' : 'top']: 'calc(100% + 6px)', width: width ? `min(${width}px, calc(100vw - 16px))` : undefined } as any}
+        >
           {children(() => setOpen(false))}
         </div>
       )}
