@@ -4,7 +4,7 @@ import { useApp, toast } from '../lib/store';
 import { navigate } from '../lib/nav';
 import { copy, fmtNum, shortAddr, timeAgo, TIER_COLORS } from '../lib/util';
 import { ProviderLogo } from '../lib/logos';
-import { Logo } from './ui';
+import { Logo, XLogo } from './ui';
 import { WalletButton } from './WalletButton';
 import { modelLabel } from './ModelPicker';
 
@@ -15,6 +15,8 @@ export function Landing() {
   const [scrolled, setScrolled] = useState(false);
   const name = cfg?.brand.name || 'Solcode';
   const sym = cfg?.brand.symbol || 'SOLCODE';
+  const xHandle = cfg?.social?.x || 'solcodepf';
+  const xUrl = `https://x.com/${xHandle}`;
   const flagships = models?.flagships.filter((m) => m.available !== false) || [];
 
   useEffect(() => {
@@ -53,6 +55,9 @@ export function Landing() {
           <a href="#tiers">Tiers</a>
         </nav>
         <div className="grow" />
+        <a className="icon-btn" href={xUrl} target="_blank" rel="noreferrer" title={`@${xHandle} on X`} aria-label={`@${xHandle} on X`}>
+          <XLogo size={15} />
+        </a>
         <WalletButton compact />
         <a className="btn sun" href={cfg?.token.buyUrl || 'https://pump.fun'} target="_blank" rel="noreferrer">
           Buy ${sym}
@@ -332,6 +337,10 @@ export function Landing() {
             <span>Models via OpenRouter</span>
             <span>·</span>
             <span>Funded by ${sym}</span>
+            <span>·</span>
+            <a className="foot-link" href={xUrl} target="_blank" rel="noreferrer">
+              <XLogo size={12} /> @{xHandle}
+            </a>
           </footer>
         </section>
       </main>

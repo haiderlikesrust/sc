@@ -139,6 +139,7 @@ export interface ModelsResp {
 export interface AppConfig {
   brand: { name: string; symbol: string };
   token: { mint: string; buyUrl: string };
+  social?: { x?: string };
   demo: boolean;
   allowAnyModel: boolean;
   credits: {

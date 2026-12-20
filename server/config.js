@@ -52,6 +52,11 @@ export const config = {
     symbol: str(process.env.TOKEN_SYMBOL, 'SOLCODE'),
   },
 
+  social: {
+    // X (Twitter) handle shown on the site, without the @.
+    x: str(process.env.X_HANDLE, 'solcodepf').replace(/^@/, ''),
+  },
+
   token: {
     mint,
     buyUrl: str(process.env.TOKEN_BUY_URL, mint ? `https://pump.fun/coin/${mint}` : 'https://pump.fun'),

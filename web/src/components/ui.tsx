@@ -108,3 +108,12 @@ export function Github({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
+
+/** X (Twitter) mark. */
+export function XLogo({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M18.9 1.2h3.68l-8.04 9.19L24 22.8h-7.41l-5.8-7.58-6.64 7.58H.47l8.6-9.83L0 1.2h7.6l5.24 6.93 6.06-6.93Zm-1.29 19.4h2.04L6.48 3.27H4.3L17.61 20.6Z" />
+    </svg>
+  );
+}

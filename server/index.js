@@ -22,6 +22,7 @@ app.get('/api/config', (_req, res) => {
   res.json({
     brand: config.brand,
     token: config.token,
+    social: config.social,
     demo: !config.openrouter.key,
     credits: publicTiers(),
     allowAnyModel: config.credits.allowAnyModel,

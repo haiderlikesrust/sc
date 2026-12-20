@@ -9,3 +9,6 @@ data/*.json
 
 # Local Claude/editor settings
 .claude/settings.local.json
+
+# Brand image exports (large PNGs, kept out of the repo)
+brand/
