@@ -1,5 +1,12 @@
 // In-browser "dev server": transpiles the workspace with Sucrase, rewrites imports to esm.sh, and
 // writes everything into Cache Storage, where /sw.js serves it at /preview/<projectId>/….
+//
+// Isolation: user code must not run on the studio's origin, where it could read every project,
+// the user's OpenRouter key, or call the API as them. So the preview lives on a separate origin
+// (config.previewOrigin; in dev, 127.0.0.1 vs localhost). A hidden relay page there
+// (public/preview-relay.html) registers the service worker and fills *that* origin's cache from
+// the builds we post it, and the preview iframe loads from that origin. Only when no preview
+// origin is available does it fall back to serving from this origin.
 import { transform } from 'sucrase';
 import { app } from './store';
 import type { FileMap, LogEntry } from './types';
@@ -30,9 +37,113 @@ function f(a){if(a instanceof Error)return a.stack||a.message;if(typeof a==='obj
 addEventListener('error',function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href)){P({type:'log',level:'error',text:'Failed to load '+String(t.src||t.href).replace(/^.*\\/preview\\/[^/]+\\//,'/')});return}
 P({type:'log',level:'error',text:(e.message||'Error')+(e.filename?' ('+e.filename.replace(/^.*\\/preview\\/[^/]+\\//,'/')+':'+e.lineno+')':'')})},true);
 addEventListener('unhandledrejection',function(e){P({type:'log',level:'error',text:'Unhandled rejection: '+f(e.reason)})});
-addEventListener('load',function(){P({type:'loaded'})});})();`;
+addEventListener('load',function(){P({type:'loaded'})});
+addEventListener('message',function(e){var d=e.data;if(e.source===parent&&d&&d.__solcode_q==='text'){P({type:'text',id:d.id,text:(document.body&&document.body.innerText||'').slice(0,2000)})}});})();`;
 
-// ── service worker ──────────────────────────────────────────
+// ── where the preview runs ──────────────────────────────────
+async function configLoaded() {
+  if (app.get().config) return;
+  await new Promise<void>((resolve) => {
+    const t = setTimeout(done, 4000);
+    const unsub = app.subscribe(() => app.get().config && done());
+    function done() {
+      clearTimeout(t);
+      unsub();
+      resolve();
+    }
+  });
+}
+
+/** The separate origin that runs user code, or null if none is set up. */
+function wantedOrigin(): string | null {
+  const o = app.get().config?.previewOrigin;
+  if (o && o !== location.origin) return o;
+  // Dev: the studio is on http://localhost:5173 and the same server answers on 127.0.0.1 — a different site.
+  if (location.hostname === 'localhost') return `${location.protocol}//127.0.0.1${location.port ? ':' + location.port : ''}`;
+  return null;
+}
+
+interface Relay {
+  origin: string;
+  win: Window;
+}
+let relayP: Promise<Relay | null> | null = null;
+let relay: Relay | null = null;
+let seq = 0;
+const waiting = new Map<string, (d: any) => void>();
+
+function ensureRelay(origin: string): Promise<Relay | null> {
+  if (!relayP) {
+    relayP = new Promise((resolve) => {
+      const el = document.createElement('iframe');
+      el.title = 'Preview relay';
+      el.setAttribute('aria-hidden', 'true');
+      el.tabIndex = -1;
+      el.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden;pointer-events:none';
+      el.src = `${origin}/preview-relay.html#app=${encodeURIComponent(location.origin)}`;
+      const timer = setTimeout(() => finish(null, 'the preview origin did not answer'), 10_000);
+      function finish(r: Relay | null, why?: string) {
+        clearTimeout(timer);
+        removeEventListener('message', onReady);
+        if (!r) {
+          el.remove();
+          console.warn(`[preview] isolated preview unavailable (${why}) — serving it from this origin instead`);
+        }
+        relay = r;
+        resolve(r);
+      }
+      function onReady(e: MessageEvent) {
+        if (e.source !== el.contentWindow || e.origin !== origin || !e.data?.__sc || e.data.t !== 'ready') return;
+        if (e.data.ok) finish({ origin, win: el.contentWindow! });
+        else finish(null, e.data.error);
+      }
+      addEventListener('message', onReady);
+      document.body.appendChild(el);
+    });
+  }
+  return relayP;
+}
+
+function call(r: Relay, msg: Record<string, unknown>, timeout = 15_000, target: Window = r.win): Promise<any> {
+  const req = String(msg.req ?? ++seq);
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => (waiting.delete(req), reject(new Error('The preview did not respond'))), timeout);
+    waiting.set(req, (d) => {
+      clearTimeout(t);
+      waiting.delete(req);
+      d.ok ? resolve(d) : reject(new Error(d.error || 'Preview error'));
+    });
+    target.postMessage({ __sc: 1, ...msg, req }, r.origin);
+  });
+}
+
+/** Isolated relay if one can be set up, else null (serve from this origin). */
+async function target(): Promise<Relay | null> {
+  await configLoaded();
+  const o = wantedOrigin();
+  return o ? ensureRelay(o) : null;
+}
+
+/** Full URL for a preview path, on whichever origin serves it. */
+export function previewHref(path: string) {
+  return (relay?.origin || '') + path;
+}
+
+/** Open the preview in its own tab. On the isolated origin the tab asks us for the build first. */
+export function openPreviewTab(path: string) {
+  if (!relay) return void window.open(path, '_blank');
+  window.open(`${relay.origin}/preview-relay.html#app=${encodeURIComponent(location.origin)}&open=${encodeURIComponent(path)}`, '_blank');
+}
+
+/** Run a snippet in a worker on the preview origin (null if there is no isolated origin). */
+export async function runSandboxed(code: string): Promise<{ ok: boolean; out: string[]; result?: string; error?: string; timeout?: boolean } | null> {
+  const r = await target();
+  if (!r) return null;
+  const d = await call(r, { t: 'runjs', code }, 8000);
+  return d.data;
+}
+
+// ── service worker (fallback: same origin) ──────────────────
 let swReady: Promise<boolean> | null = null;
 export function ensureServiceWorker() {
   if (!swReady) {
@@ -58,8 +169,9 @@ export function ensureServiceWorker() {
 
 // ── compile ─────────────────────────────────────────────────
 interface Ctx {
-  base: string; // /preview/<id>/
+  base: string; // /preview/<id>/ (or /s/<id>/ for a published build)
   mapKeys: string[];
+  bridge?: boolean; // inject the console/load bridge (live preview only)
 }
 
 function rewriteImports(code: string, ctx: Ctx) {
@@ -141,7 +253,7 @@ function userImportMap(html: string | undefined): Record<string, string> | null 
 
 function injectHtml(html: string, ctx: Ctx) {
   const hasMap = /type=["']importmap["']/i.test(html);
-  const head = `${hasMap ? '' : `<script type="importmap">${JSON.stringify({ imports: DEFAULT_IMPORTS })}</script>`}<script>${BRIDGE}</script>`;
+  const head = `${hasMap ? '' : `<script type="importmap">${JSON.stringify({ imports: DEFAULT_IMPORTS })}</script>`}${ctx.bridge === false ? '' : `<script>${BRIDGE}</script>`}`;
   let out = html.replace(/(\s(?:src|href)=["'])\/(?!\/)/g, `$1${ctx.base}`);
   out = out.replace(/(<script[^>]*type=["']module["'][^>]*>)([\s\S]*?)(<\/script>)/gi, (_m, a, body, c) => a + rewriteImports(body, ctx) + c);
   if (/<head[^>]*>/i.test(out)) return out.replace(/<head[^>]*>/i, (m) => m + head);
@@ -152,11 +264,15 @@ function injectHtml(html: string, ctx: Ctx) {
 // ── build ───────────────────────────────────────────────────
 const lastSrc = new Map<string, string>();
 
+let lastBuild: { base: string; outs: Out[] } | null = null;
+
 export async function buildPreview(projectId: string, fileMap: FileMap) {
+  const r = await target();
+  const base = `/preview/${projectId}/`;
+  if (r) return buildIsolated(r, base, fileMap);
   const ok = await ensureServiceWorker();
   if (!ok) throw new Error('Service workers are unavailable in this browser');
   const cache = await caches.open(CACHE);
-  const base = `/preview/${projectId}/`;
   const html = fileMap['index.html'];
   const ctx: Ctx = { base, mapKeys: Object.keys(userImportMap(html) || DEFAULT_IMPORTS) };
   const mapSig = ctx.mapKeys.join(',');
@@ -180,8 +296,53 @@ export async function buildPreview(projectId: string, fileMap: FileMap) {
       lastSrc.delete(p);
     }
   }
-  const entry = html !== undefined ? 'index.html' : Object.keys(fileMap).find((p) => /\.html?$/.test(p)) || '';
-  return base + entry;
+  return base + entryOf(fileMap);
+}
+
+const entryOf = (fileMap: FileMap) => (fileMap['index.html'] !== undefined ? 'index.html' : Object.keys(fileMap).find((p) => /\.html?$/.test(p)) || '');
+
+async function buildIsolated(r: Relay, base: string, fileMap: FileMap) {
+  const ctx: Ctx = { base, mapKeys: Object.keys(userImportMap(fileMap['index.html']) || DEFAULT_IMPORTS) };
+  const mapSig = ctx.mapKeys.join(',');
+  const outs: Out[] = [];
+  const changed: Out[] = [];
+  for (const [path, src] of Object.entries(fileMap)) {
+    const sig = r.origin + base + path;
+    const unchanged = lastSrc.get(sig) === src + '\u0000' + mapSig;
+    for (const o of compile(path, src, ctx)) {
+      outs.push(o);
+      if (!unchanged || o.type.startsWith('text/html')) changed.push(o);
+    }
+    lastSrc.set(sig, src + '\u0000' + mapSig);
+  }
+  for (const k of [...lastSrc.keys()]) if (k.startsWith(r.origin + base) && !(k.slice((r.origin + base).length) in fileMap)) lastSrc.delete(k);
+  try {
+    await call(r, { t: 'put', base, files: changed.map((o) => ({ key: o.key, body: o.body, type: o.type })), keep: outs.map((o) => o.key) });
+  } catch (e) {
+    for (const k of [...lastSrc.keys()]) if (k.startsWith(r.origin + base)) lastSrc.delete(k); // resend everything next time
+    throw e;
+  }
+  lastBuild = { base, outs };
+  return base + entryOf(fileMap);
+}
+
+/** Build the project for publishing at `base` (e.g. /s/<id>/): files with binary bodies base64-encoded. */
+export async function buildForShare(fileMap: FileMap, base: string) {
+  const ctx: Ctx = { base, mapKeys: Object.keys(userImportMap(fileMap['index.html']) || DEFAULT_IMPORTS), bridge: false };
+  const files: { p: string; t: string; d: string; b?: 1 }[] = [];
+  for (const [path, src] of Object.entries(fileMap)) {
+    if (path.endsWith('/.keep') || path === '.keep') continue;
+    for (const o of compile(path, src, ctx)) {
+      const p = o.key.slice(base.length);
+      if (o.body instanceof Blob) {
+        const bytes = new Uint8Array(await o.body.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        files.push({ p, t: o.type, d: btoa(bin), b: 1 });
+      } else files.push({ p, t: o.type, d: String(o.body) });
+    }
+  }
+  return files;
 }
 
 // ── frame control + console ─────────────────────────────────
@@ -196,8 +357,21 @@ export function pushLog(entry: LogEntry) {
   app.set((s) => ({ logs: [...s.logs.slice(-299), entry] }));
 }
 
+const textWaiters = new Map<number, (t: string) => void>();
+
 window.addEventListener('message', (e) => {
+  // Relay replies, and preview tabs asking for the build they should show.
+  if (relay && e.origin === relay.origin && e.data?.__sc) {
+    if (e.data.t === 'done') waiting.get(String(e.data.req))?.(e.data);
+    else if (e.data.t === 'need' && e.source && lastBuild && e.data.base === lastBuild.base) {
+      const outs = lastBuild.outs;
+      call(relay, { t: 'put', req: 'open', base: lastBuild.base, files: outs.map((o) => ({ key: o.key, body: o.body, type: o.type })) }, 15_000, e.source as Window).catch(() => {});
+    }
+    return;
+  }
   if (!frame || e.source !== frame.contentWindow || !e.data?.__solcode) return;
+  if (relay && e.origin !== relay.origin) return;
+  if (e.data.type === 'text') textWaiters.get(e.data.id)?.(String(e.data.text || ''));
   if (e.data.type === 'log') pushLog({ level: e.data.level, text: String(e.data.text).slice(0, 4000), at: Date.now() });
   if (e.data.type === 'loaded') {
     loadWaiters.forEach((f) => f());
@@ -211,6 +385,25 @@ export async function refreshPreview() {
   const url = await buildPreview(p.id, p.files);
   app.set((s) => ({ previewUrl: url, previewNonce: s.previewNonce + 1, logs: [] }));
   return url;
+}
+
+/** The preview page's visible text (asked over postMessage, since the frame is cross-origin). */
+function pageText(): Promise<string | null> {
+  const win = frame?.contentWindow;
+  if (!win) return Promise.resolve(null);
+  if (!relay) {
+    try {
+      return Promise.resolve(frame?.contentDocument?.body?.innerText ?? null);
+    } catch {
+      return Promise.resolve(null);
+    }
+  }
+  const id = ++seq;
+  return new Promise((resolve) => {
+    const t = setTimeout(() => (textWaiters.delete(id), resolve(null)), 1500);
+    textWaiters.set(id, (text) => (clearTimeout(t), textWaiters.delete(id), resolve(text)));
+    win.postMessage({ __solcode_q: 'text', id }, relay!.origin);
+  });
 }
 
 /** For the agent: rebuild, reload, wait for the page to settle, and report console output. */
@@ -231,10 +424,8 @@ export async function checkPreview(): Promise<{ text: string; errors: number }> 
   const warns = logs.filter((l) => l.level === 'warn').length;
   const lines = logs.slice(-40).map((l) => `[${l.level}] ${l.text.slice(0, 600)}`);
   let dom = '';
-  try {
-    const body = frame?.contentDocument?.body;
-    if (body) dom = `\nVisible text (first 400 chars): ${(body.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 400) || '(empty page)'}`;
-  } catch {}
+  const text = await pageText();
+  if (text !== null) dom = `\nVisible text (first 400 chars): ${text.replace(/\s+/g, ' ').trim().slice(0, 400) || '(empty page)'}`;
   const head = errors ? `${errors} error(s), ${warns} warning(s).` : `Loaded with no errors${warns ? `, ${warns} warning(s)` : ''}.`;
   return { text: `${head}${lines.length ? '\n' + lines.join('\n') : ''}${dom}`, errors };
 }

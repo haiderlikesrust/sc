@@ -3,12 +3,30 @@ import { config } from './config.js';
 import { identify, clientIp } from './auth.js';
 import { gate, charge, status, toCredits } from './credits.js';
 import { route } from './router.js';
-import { isKnownModel, estimateCost } from './catalog.js';
+import { isKnownModel, estimateCost, supportsImages } from './catalog.js';
 import { mockStream } from './mock.js';
 
 const MODES = new Set(['agent', 'ask', 'plan', 'inline', 'compact']);
 const ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 const hits = new Map(); // ip -> [timestamps]
+const MAX_IMAGES = 8;
+const IMAGE_URL = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+/** Count and check image parts: pasted screenshots arrive as data: URLs inside user messages. */
+function checkImages(messages) {
+  let n = 0;
+  for (const m of messages) {
+    if (!Array.isArray(m.content)) continue;
+    if (m.role !== 'user' && m.content.some((p) => p?.type === 'image_url')) throw new Error('Images are only allowed in user messages');
+    for (const p of m.content) {
+      if (p?.type !== 'image_url') continue;
+      const url = String(p.image_url?.url || '');
+      if (url.length > 8 * 1024 * 1024 || !IMAGE_URL.test(url.slice(0, 64) + 'A')) throw new Error('Images must be PNG, JPEG, WebP or GIF under 6 MB');
+      if (++n > MAX_IMAGES) throw new Error(`Too many images (max ${MAX_IMAGES})`);
+    }
+  }
+  return n;
+}
 
 function rateLimited(ip, perMinute = 40) {
   const now = Date.now();
@@ -57,7 +75,8 @@ function sanitize(body) {
   if (!messages.length) throw new Error('No messages');
   const tools = Array.isArray(body.tools) ? body.tools.slice(0, 32) : undefined;
   const mode = MODES.has(body.mode) ? body.mode : 'agent';
-  return { messages, tools, mode, model: String(body.model || 'auto'), hints: body.hints || {} };
+  const images = checkImages(messages);
+  return { messages, tools, mode, images, model: String(body.model || 'auto'), hints: body.hints || {} };
 }
 
 export function mountChat(app) {
@@ -100,9 +119,12 @@ async function handleChat(req, res) {
     // Routing
     let decision;
     if (input.model === 'auto') {
-      decision = route(input);
+      decision = route(input, { vision: input.images > 0 });
+      if (!decision.model) return res.status(400).json({ error: 'No model that can read images is available right now — remove the image and retry.' });
     } else {
       if (!isKnownModel(input.model)) return res.status(400).json({ error: `Unknown model: ${input.model}` });
+      if (input.images && !supportsImages(input.model))
+        return res.status(400).json({ error: `${input.model} can't read images. Switch to Auto or a model that supports images.` });
       decision = { tier: 'manual', tierLabel: 'Manual', model: input.model, fallbacks: [], maxTokens: 16000, effort: input.mode === 'inline' ? 'low' : 'medium', reason: 'chosen by you' };
     }
     if (input.mode === 'inline') decision.maxTokens = Math.min(decision.maxTokens, 8000);
@@ -145,7 +167,8 @@ async function handleChat(req, res) {
     let servedModel = decision.model;
     let outChars = 0;
     let streamed = false; // did a model actually start answering? (no charge for failed connects)
-    const inChars = JSON.stringify(input.messages).length;
+    // Image data isn't text: leave it out of the size-based token estimate (used only without usage data).
+    const inChars = JSON.stringify(input.messages, (k, v) => (k === 'url' && typeof v === 'string' && v.startsWith('data:') ? '' : v)).length + input.images * 5000;
 
     try {
       const upstream = await fetch(`${config.openrouter.base}/chat/completions`, {

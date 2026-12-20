@@ -54,6 +54,7 @@ export interface ChatMessage {
   meta?: {
     display?: string;
     mentions?: string[];
+    images?: string[]; // data: URLs of pasted / dropped images
     checkpoint?: string;
     mode?: Mode;
     route?: RouteInfo;
@@ -92,7 +93,15 @@ export interface Project {
   openTabs: string[];
   activeFile: string | null;
   linked?: boolean; // mirrored to a local folder
+  share?: ShareInfo; // published link, if any
   changed?: string[]; // paths touched by the agent this session
+}
+
+export interface ShareInfo {
+  id: string;
+  token: string; // proves we own the share (sent to update / unpublish)
+  url: string;
+  publishedAt: number;
 }
 
 export interface ProjectMeta {
@@ -140,6 +149,8 @@ export interface AppConfig {
   brand: { name: string; symbol: string };
   token: { mint: string; buyUrl: string };
   social?: { x?: string };
+  /** Separate origin that runs user code (the preview). Null: none configured. */
+  previewOrigin?: string | null;
   demo: boolean;
   allowAnyModel: boolean;
   credits: {

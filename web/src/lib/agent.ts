@@ -9,6 +9,8 @@ import { files, mutate, mutateThread, project, saveCheckpoint, thread } from './
 
 const MAX_STEPS = 40;
 const COMPACT_AT_TOKENS = 70_000;
+const IMAGE_TOKENS = 1600; // what a ~1568px image costs a vision model, roughly
+const KEEP_IMAGE_TURNS = 2; // send images from the last 2 messages that have them; older ones become a note
 let controller: AbortController | null = null;
 
 // ── prompts ─────────────────────────────────────────────────
@@ -68,7 +70,7 @@ function mentionBlock(paths: string[]) {
 }
 
 // ── context (token-lean) ────────────────────────────────────
-export function buildContext(t: Thread, mode: Mode) {
+export function buildContext(t: Thread, mode: Mode, opts: { stripImages?: boolean } = {}) {
   let msgs = t.messages;
   const sIdx = msgs.map((m) => !!m.meta?.summary).lastIndexOf(true);
   if (sIdx > 0) msgs = msgs.slice(sIdx);
@@ -78,11 +80,19 @@ export function buildContext(t: Thread, mode: Mode) {
 
   const out: any[] = [{ role: 'system', content: systemPrompt(mode) }];
   const answered = new Set(msgs.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+  const withImages = msgs.filter((m) => m.role === 'user' && m.meta?.images?.length).slice(-KEEP_IMAGE_TURNS);
 
   msgs.forEach((m, i) => {
     const old = i < recentFrom;
     if (m.role === 'user') {
-      out.push({ role: 'user', content: m.content });
+      const imgs = m.meta?.images || [];
+      if (!imgs.length) out.push({ role: 'user', content: m.content });
+      else if (!withImages.includes(m)) out.push({ role: 'user', content: `${m.content}\n\n[${imgs.length} image${imgs.length > 1 ? 's were' : ' was'} attached here earlier — no longer shown]` });
+      else
+        out.push({
+          role: 'user',
+          content: [{ type: 'text', text: m.content }, ...imgs.map((url) => ({ type: 'image_url', image_url: { url: opts.stripImages ? '' : url } }))],
+        });
     } else if (m.role === 'assistant') {
       if (!m.content && !m.tool_calls?.length) return;
       const calls = m.tool_calls?.map((c) => (old ? { ...c, function: { ...c.function, arguments: shrinkArgs(c.function.name, c.function.arguments) } } : c));
@@ -116,7 +126,9 @@ const clip = (s: string, n = 200) => (s && s.length > n ? s.slice(0, n) + '…' 
 
 export function contextTokens(t: Thread | null, mode: Mode) {
   if (!t) return 0;
-  return estimateTokens(JSON.stringify(buildContext(t, mode))) + 900; // + tool schemas
+  const ctx = buildContext(t, mode, { stripImages: true });
+  const images = ctx.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.filter((p: any) => p.type === 'image_url').length : 0), 0);
+  return estimateTokens(JSON.stringify(ctx)) + images * IMAGE_TOKENS + 900; // + tool schemas
 }
 
 // ── run ─────────────────────────────────────────────────────
@@ -124,7 +136,7 @@ export function stopAgent() {
   controller?.abort();
 }
 
-export async function sendMessage(text: string, opts: { mode: Mode; model: string; mentions: string[] }) {
+export async function sendMessage(text: string, opts: { mode: Mode; model: string; mentions: string[]; images?: string[] }) {
   if (app.get().running) return;
   const t0 = thread();
   if (!t0) return;
@@ -133,11 +145,13 @@ export async function sendMessage(text: string, opts: { mode: Mode; model: strin
 
   const checkpoint = await saveCheckpoint();
   const mentions = opts.mentions.filter((p) => p in files());
-  const content = `${workspaceSnapshot()}\n\n${mentions.length ? mentionBlock(mentions) + '\n\n' : ''}${text}`;
-  const user: ChatMessage = { id: uid(), role: 'user', content, meta: { display: text, mentions, checkpoint, mode: opts.mode } };
+  const images = (opts.images || []).slice(0, 4);
+  const ask = text || (images.length ? 'See the attached image.' : '');
+  const content = `${workspaceSnapshot()}\n\n${mentions.length ? mentionBlock(mentions) + '\n\n' : ''}${ask}`;
+  const user: ChatMessage = { id: uid(), role: 'user', content, meta: { display: text, mentions, images: images.length ? images : undefined, checkpoint, mode: opts.mode } };
   mutateThread((t) => ({
     ...t,
-    title: t.messages.length ? t.title : text.replace(/\s+/g, ' ').slice(0, 60) || 'New chat',
+    title: t.messages.length ? t.title : text.replace(/\s+/g, ' ').slice(0, 60) || (images.length ? 'Image' : 'New chat'),
     messages: [...t.messages, user],
   }));
   mutate((p) => ({ ...p, changed: [] }), { touch: false });
@@ -271,7 +285,7 @@ export async function compactThread() {
   const transcript = t.messages
     .filter((m) => !m.meta?.summary || true)
     .map((m) => {
-      if (m.role === 'user') return `USER: ${m.meta?.display ?? m.content}`;
+      if (m.role === 'user') return `USER: ${m.meta?.display ?? m.content}${m.meta?.images?.length ? ` [${m.meta.images.length} image(s) attached]` : ''}`;
       if (m.role === 'assistant') return `ASSISTANT: ${m.content}${m.tool_calls?.length ? ` [tools: ${m.tool_calls.map((c) => c.function.name + ' ' + clip(c.function.arguments, 120)).join('; ')}]` : ''}`;
       return `TOOL ${m.name}: ${clip(m.content, 300)}`;
     })

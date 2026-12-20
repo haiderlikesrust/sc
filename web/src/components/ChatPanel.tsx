@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Square, Plus, History, ChevronDown, Bot, MessageCircleQuestion, ListTodo, Check, Trash2, AtSign, X, Play } from 'lucide-react';
+import { ArrowUp, Square, Plus, History, ChevronDown, Bot, MessageCircleQuestion, ListTodo, Check, Trash2, AtSign, X, Play, ImagePlus } from 'lucide-react';
 import { toast, updateSettings, useApp } from '../lib/store';
 import { compactThread, contextTokens, sendMessage, stopAgent } from '../lib/agent';
 import { deleteThread, selectThread, startThread } from '../lib/workspace';
 import type { ChatMessage, Mode, ToolUI } from '../lib/types';
 import { fmtNum, timeAgo } from '../lib/util';
+import { imageFiles, imageToDataUrl, MAX_IMAGES } from '../lib/images';
 import { AssistantMessage, UserMessage } from './Message';
 import { ModelPicker } from './ModelPicker';
 import { Logo, Popover } from './ui';
@@ -191,6 +192,9 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
   const project = useApp((s) => s.project!);
   const [text, setText] = useState('');
   const [mentions, setMentions] = useState<string[]>([]);
+  const [images, setImages] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [pop, setPop] = useState<null | { kind: 'at' | 'slash'; q: string; start: number }>(null);
   const [hl, setHl] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -243,6 +247,23 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
     requestAnimationFrame(() => ta.current?.focus());
   };
 
+  const addImages = async (files: File[]) => {
+    if (!files.length) return;
+    const room = MAX_IMAGES - images.length;
+    if (room <= 0) return toast(`Up to ${MAX_IMAGES} images per message`);
+    if (files.length > room) toast(`Up to ${MAX_IMAGES} images per message — added the first ${room}`);
+    const added: string[] = [];
+    for (const f of files.slice(0, room)) {
+      try {
+        added.push(await imageToDataUrl(f));
+      } catch (e: any) {
+        toast(e?.message || 'Could not add that image', 'error');
+      }
+    }
+    if (added.length) setImages((cur) => [...cur, ...added].slice(0, MAX_IMAGES));
+    ta.current?.focus();
+  };
+
   const runSlash = (cmd: string) => {
     if (cmd === '/new' || cmd === '/clear') startThread();
     else if (cmd === '/compact') compactThread();
@@ -252,14 +273,15 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
 
   const submit = () => {
     const t = text.trim();
-    if (!t || running) return;
+    if ((!t && !images.length) || running) return;
     if (/^\/\w+$/.test(t) && SLASH.some((s) => s.cmd === t)) {
       setText('');
       return runSlash(t);
     }
-    sendMessage(t, { mode, model, mentions });
+    sendMessage(t, { mode, model, mentions, images });
     setText('');
     setMentions([]);
+    setImages([]);
   };
 
   return (
@@ -277,7 +299,34 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
           ))}
         </div>
       )}
-      <div className="composer">
+      <div
+        className={`composer${dragging ? ' dropping' : ''}`}
+        onDragOver={(e) => {
+          if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
+        onDrop={(e) => {
+          const files = imageFiles(e.dataTransfer);
+          setDragging(false);
+          if (!files.length) return;
+          e.preventDefault();
+          addImages(files);
+        }}
+      >
+        {images.length > 0 && (
+          <div className="attach-row">
+            {images.map((src, i) => (
+              <span key={i} className="attach-img">
+                <img src={src} alt={`Attached image ${i + 1}`} />
+                <button className="icon-btn sm" title="Remove image" onClick={() => setImages((x) => x.filter((_, j) => j !== i))}>
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         {mentions.length > 0 && (
           <div className="attach-row">
             {mentions.map((m) => (
@@ -296,6 +345,13 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
           value={text}
           placeholder={mode === 'ask' ? 'Ask anything about your code…' : mode === 'plan' ? 'Describe what to plan…' : 'Build, fix or change anything…  @ to attach files, / for commands'}
           onChange={(e) => onInput(e.target.value, e.target.selectionStart)}
+          onPaste={(e) => {
+            const files = imageFiles(e.clipboardData);
+            if (!files.length) return;
+            // A copied screenshot is only an image; copied web content may also carry text — keep that.
+            if (!e.clipboardData.getData('text/plain')) e.preventDefault();
+            addImages(files);
+          }}
           onKeyDown={(e) => {
             if (pop && options.length) {
               if (e.key === 'ArrowDown') return e.preventDefault(), setHl((h) => (h + 1) % options.length);
@@ -348,6 +404,20 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
           >
             <AtSign size={13} />
           </button>
+          <button className="chip-btn" title="Add an image (or paste / drop one)" onClick={() => fileInput.current?.click()} disabled={images.length >= MAX_IMAGES}>
+            <ImagePlus size={13} />
+          </button>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            onChange={(e) => {
+              addImages(Array.from(e.target.files || []));
+              e.target.value = '';
+            }}
+          />
           <div className="grow" />
           <span title={`~${fmtNum(tokens)} tokens of context — /compact to shrink`} onClick={() => tokens > 4000 && compactThread()} style={{ cursor: 'pointer', display: 'inline-flex' }}>
             <ContextRing tokens={tokens} />
@@ -357,7 +427,7 @@ function Composer({ mode, model, running }: { mode: Mode; model: string; running
               <Square size={12} fill="currentColor" />
             </button>
           ) : (
-            <button className="send-btn" onClick={submit} disabled={!text.trim()} title="Send (Enter)">
+            <button className="send-btn" onClick={submit} disabled={!text.trim() && !images.length} title="Send (Enter)">
               <ArrowUp size={16} />
             </button>
           )}

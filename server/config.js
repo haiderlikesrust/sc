@@ -30,6 +30,17 @@ function parseTrustProxy(raw, isProd) {
   return v;
 }
 
+function originOf(raw) {
+  const v = str(raw);
+  if (!v) return '';
+  try {
+    return new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`).origin;
+  } catch {
+    console.warn(`[config] PREVIEW_ORIGIN "${v}" is not a valid URL — ignoring it.`);
+    return '';
+  }
+}
+
 const isProd = process.env.NODE_ENV === 'production';
 const mint = str(process.env.TOKEN_MINT);
 let sessionSecret = str(process.env.SESSION_SECRET);
@@ -50,6 +61,16 @@ export const config = {
   brand: {
     name: str(process.env.BRAND_NAME, 'Solcode'),
     symbol: str(process.env.TOKEN_SYMBOL, 'SOLCODE'),
+  },
+
+  // Origin that runs user code (the live preview). It must be a different site from the app, so
+  // code in a preview can't read the studio's storage or call the API as the user.
+  // e.g. https://preview.solcode.pro — point its DNS at this server and add it as a domain.
+  previewOrigin: originOf(process.env.PREVIEW_ORIGIN),
+
+  shares: {
+    maxBytes: num(process.env.SHARE_MAX_MB, 6) * 1024 * 1024,
+    perHour: num(process.env.SHARES_PER_HOUR, 20),
   },
 
   social: {

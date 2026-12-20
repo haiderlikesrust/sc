@@ -1,6 +1,6 @@
 // Agent tools. Schemas are deliberately terse — every byte here is sent on every step.
 import { diffLines } from './diff';
-import { checkPreview } from './preview';
+import { checkPreview, runSandboxed } from './preview';
 import type { Mode, Todo, ToolUI } from './types';
 import { isBinary, normPath } from './util';
 import { deletePath, files, movePath, mutateThread, writeFile } from './workspace';
@@ -247,7 +247,25 @@ function edit(path: string, edits: { find: string; replace: string; all?: boolea
   };
 }
 
-function runJs(code: string): Promise<ToolResult> {
+function jsResult(d: { ok: boolean; out: string[]; result?: string; error?: string; timeout?: boolean }): ToolResult {
+  if (d.timeout) return fail('run_js', 'Timed out after 5s.', 'timeout');
+  const { ok, out, result, error } = d;
+  const text = [...out.slice(0, 200), ok ? (result !== undefined ? `→ ${result}` : '') : `Error: ${error}`].filter(Boolean).join('\n').slice(0, 8000) || '(no output)';
+  return { content: text, ui: { title: 'Ran JS', detail: ok ? `${out.length} line${out.length === 1 ? '' : 's'} of output` : 'threw an error', ok, output: text } };
+}
+
+/** Runs on the preview origin when there is one, so a snippet can't touch the studio's storage or API. */
+async function runJs(code: string): Promise<ToolResult> {
+  try {
+    const d = await runSandboxed(code);
+    if (d) return jsResult(d);
+  } catch (e: any) {
+    return fail('run_js', `Error: ${e?.message || e}`, 'failed');
+  }
+  return runJsLocal(code);
+}
+
+function runJsLocal(code: string): Promise<ToolResult> {
   const worker = `const out=[];const f=a=>{if(a instanceof Error)return a.stack||a.message;if(typeof a==='object'&&a!==null){try{return JSON.stringify(a,null,1)}catch(e){return String(a)}}return String(a)};
 ['log','info','warn','error','debug'].forEach(l=>{console[l]=(...a)=>{out.push((l==='log'||l==='info'?'':l+': ')+a.map(f).join(' '))}});
 self.onmessage=async e=>{try{const AF=Object.getPrototypeOf(async function(){}).constructor;const r=await new AF(e.data)();postMessage({ok:true,out,result:r===undefined?undefined:f(r)})}catch(err){postMessage({ok:false,out,error:String(err&&err.stack||err)})}}`;
@@ -262,9 +280,7 @@ self.onmessage=async e=>{try{const AF=Object.getPrototypeOf(async function(){}).
     const timer = setTimeout(() => done(fail('run_js', 'Timed out after 5s.', 'timeout')), 5000);
     w.onmessage = (e) => {
       clearTimeout(timer);
-      const { ok, out, result, error } = e.data;
-      const text = [...out.slice(0, 200), ok ? (result !== undefined ? `→ ${result}` : '') : `Error: ${error}`].filter(Boolean).join('\n').slice(0, 8000) || '(no output)';
-      done({ content: text, ui: { title: 'Ran JS', detail: ok ? `${out.length} line${out.length === 1 ? '' : 's'} of output` : 'threw an error', ok, output: text } });
+      done(jsResult(e.data));
     };
     w.postMessage(code);
   });

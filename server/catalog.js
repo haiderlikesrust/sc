@@ -126,6 +126,14 @@ export function allModels() {
     .sort((a, b) => b.created - a.created);
 }
 
+/** Can this model read images? Unknown models (no live data yet) are assumed able to. */
+export function supportsImages(id) {
+  const l = live.get(id);
+  if (!l) return true;
+  const mods = l.architecture?.input_modalities || [];
+  return mods.includes('image') || /\bimage\b/.test(l.architecture?.modality || '');
+}
+
 export function modelMeta(id) {
   return live.get(id) || null;
 }

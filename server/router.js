@@ -4,7 +4,7 @@
 // how far into an agent loop we are, and consecutive tool failures (escalation).
 // Within one agent turn the tier is "sticky": it never drops mid-turn, so prompt caches stay warm
 // and the model doesn't change personality halfway through a refactor.
-import { autoTiers, TIER_ORDER } from './catalog.js';
+import { autoTiers, supportsImages, TIER_ORDER } from './catalog.js';
 
 const HARD = [
   /\barchitect(ure)?\b/i, /\brefactor/i, /\bmigrat/i, /\bredesign/i, /\bfrom scratch\b/i, /\bfull[- ]?(app|stack|site)\b/i,
@@ -26,8 +26,10 @@ function textOf(content) {
   return '';
 }
 
-export function route({ messages = [], mode = 'agent', hints = {} }) {
-  const tiers = autoTiers();
+export function route({ messages = [], mode = 'agent', hints = {} }, { vision = false } = {}) {
+  let tiers = autoTiers();
+  // Pasted images: only models that can see them, in every tier (and as fallbacks).
+  if (vision) tiers = Object.fromEntries(Object.entries(tiers).map(([k, t]) => [k, { ...t, models: t.models.filter(supportsImages) }]));
   const users = messages.filter((m) => m.role === 'user');
   const last = textOf(users[users.length - 1]?.content || '');
   const reasons = [];
@@ -57,6 +59,7 @@ export function route({ messages = [], mode = 'agent', hints = {} }) {
   if (errs >= 2) { score += 22; reasons.push(`${errs} failed tool calls`); }
   if (errs >= 4) score += 20;
   if (hints.escalate) { score += 30; reasons.push('manual escalate'); }
+  if (vision) reasons.push('reads your image');
 
   let tier = score >= 82 ? 'frontier' : score >= 62 ? 'max' : score >= 36 ? 'pro' : 'lite';
   // Frontier is reserved for escalation — never the first pick.

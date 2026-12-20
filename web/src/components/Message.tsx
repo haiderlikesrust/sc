@@ -99,6 +99,7 @@ function ToolItem({ call, ui, running }: { call: ToolCall; ui?: ToolUI; running:
 
 export function UserMessage({ m }: { m: ChatMessage }) {
   const text = m.meta?.display ?? m.content;
+  const [zoom, setZoom] = useState<string | null>(null);
   if (m.meta?.summary)
     return (
       <div className="msg-user" style={{ background: 'var(--surface-2)', border: '1px dashed var(--line-2)', color: 'var(--ink-3)', fontSize: 12.5 }}>
@@ -117,7 +118,21 @@ export function UserMessage({ m }: { m: ChatMessage }) {
           ))}
         </div>
       ) : null}
+      {m.meta?.images?.length ? (
+        <div className="msg-imgs">
+          {m.meta.images.map((src, i) => (
+            <button key={i} className="msg-img" title="View full size" onClick={() => setZoom(src)}>
+              <img src={src} alt={`Attached image ${i + 1}`} />
+            </button>
+          ))}
+        </div>
+      ) : null}
       {text}
+      {zoom && (
+        <div className="img-zoom" onClick={() => setZoom(null)} role="dialog" aria-label="Image">
+          <img src={zoom} alt="Attached image" />
+        </div>
+      )}
       {m.meta?.checkpoint && (
         <button
           className="btn sm restore"

@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Preview</title>
+<meta name="robots" content="noindex" />
+<style>
+  html, body { margin: 0; height: 100%; font: 14px system-ui, -apple-system, 'Segoe UI', sans-serif; color: #6e675e; background: #f7f5f2; }
+  body { display: grid; place-items: center; }
+</style>
+</head>
+<body>
+<div id="msg"></div>
+<script>
+/* Solcode preview relay. Lives on the preview origin, a different site from the studio, so the
+ * user code it serves can't reach the studio's storage, cookies or API.
+ *  - Embedded (hidden) by the studio: registers the preview service worker here, writes built files
+ *    into this origin's Cache Storage on request, and runs run_js snippets in a worker.
+ *  - Opened as a tab with #open=<path>: asks the studio window that opened it for the build, then
+ *    shows it, after cutting the link back to the studio (window.opener). */
+(function () {
+  var CACHE = 'solcode-preview-v1';
+  var params = new URLSearchParams(location.hash.slice(1));
+  var APP = params.get('app') || '';
+  var OPEN = params.get('open') || '';
+  var peer = window.parent !== window ? window.parent : window.opener;
+  var msg = document.getElementById('msg');
+
+  function send(m) {
+    if (peer && APP) peer.postMessage(Object.assign({ __sc: 1 }, m), APP);
+  }
+
+  var swReady = (async function () {
+    if (!('serviceWorker' in navigator)) throw new Error('This browser has no service workers');
+    var reg = await navigator.serviceWorker.register('/sw.js', { scope: '/preview/' });
+    var sw = reg.installing || reg.waiting || reg.active;
+    if (sw && sw.state !== 'activated') {
+      await new Promise(function (resolve) {
+        sw.addEventListener('statechange', function () { if (sw.state === 'activated') resolve(); });
+        setTimeout(resolve, 4000);
+      });
+    }
+  })();
+
+  async function put(m) {
+    var cache = await caches.open(CACHE);
+    await Promise.all(
+      (m.files || []).map(function (f) {
+        return cache.put(new Request(f.key), new Response(f.body, { headers: { 'Content-Type': f.type, 'Cache-Control': 'no-store' } }));
+      }),
+    );
+    if (m.keep && m.base) {
+      var keep = new Set(m.keep);
+      var keys = await cache.keys();
+      await Promise.all(
+        keys.map(function (req) {
+          var p = new URL(req.url).pathname;
+          return p.indexOf(m.base) === 0 && !keep.has(p) ? cache.delete(req) : null;
+        }),
+      );
+    }
+  }
+
+  function runJs(code) {
+    var src =
+      "const out=[];const f=a=>{if(a instanceof Error)return a.stack||a.message;if(typeof a==='object'&&a!==null){try{return JSON.stringify(a,null,1)}catch(e){return String(a)}}return String(a)};" +
+      "['log','info','warn','error','debug'].forEach(l=>{console[l]=(...a)=>{out.push((l==='log'||l==='info'?'':l+': ')+a.map(f).join(' '))}});" +
+      "self.onmessage=async e=>{try{const AF=Object.getPrototypeOf(async function(){}).constructor;const r=await new AF(e.data)();postMessage({ok:true,out,result:r===undefined?undefined:f(r)})}catch(err){postMessage({ok:false,out,error:String(err&&err.stack||err)})}}";
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+      var w = new Worker(url);
+      var done = function (r) { clearTimeout(timer); w.terminate(); URL.revokeObjectURL(url); resolve(r); };
+      var timer = setTimeout(function () { done({ ok: false, out: [], error: 'Timed out after 5s.', timeout: true }); }, 5000);
+      w.onmessage = function (e) { done(e.data); };
+      w.onerror = function (e) { e.preventDefault(); done({ ok: false, out: [], error: String(e.message || 'Worker error') }); };
+      w.postMessage(code);
+    });
+  }
+
+  addEventListener('message', async function (e) {
+    var m = e.data;
+    if (!m || !m.__sc || e.origin !== APP || e.source !== peer) return;
+    try {
+      await swReady;
+      if (m.t === 'put') {
+        await put(m);
+        send({ t: 'done', req: m.req, ok: true });
+        if (OPEN && m.req === 'open') {
+          window.opener = null; // the shown app must not be able to navigate the studio tab
+          location.replace(OPEN);
+        }
+      } else if (m.t === 'runjs') {
+        send({ t: 'done', req: m.req, ok: true, data: await runJs(String(m.code || '')) });
+      }
+    } catch (err) {
+      send({ t: 'done', req: m.req, ok: false, error: String((err && err.message) || err) });
+    }
+  });
+
+  swReady.then(
+    function () {
+      if (OPEN) {
+        if (!peer || !APP || !/^\/preview\/[^/]+\//.test(OPEN)) {
+          msg.textContent = 'Open the preview from the studio to see it here.';
+          return;
+        }
+        msg.textContent = 'Loading preview…';
+        send({ t: 'need', base: OPEN.match(/^\/preview\/[^/]+\//)[0] });
+      } else send({ t: 'ready', ok: true });
+    },
+    function (err) {
+      if (OPEN) msg.textContent = 'This browser can’t show the preview: ' + ((err && err.message) || err);
+      else send({ t: 'ready', ok: false, error: String((err && err.message) || err) });
+    },
+  );
+})();
+</script>
+</body>
+</html>
