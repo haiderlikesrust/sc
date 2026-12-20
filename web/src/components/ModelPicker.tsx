@@ -64,7 +64,7 @@ export function ModelPicker() {
                 style={{ paddingLeft: 30 }}
                 placeholder={allowAny ? 'Search flagships or any OpenRouter model…' : 'Search models…'}
                 value={q}
-                autoFocus
+                ref={(el) => el?.focus({ preventScroll: true })}
                 onChange={(e) => {
                   setQ(e.target.value);
                   if (allowAny && !models?.all && !loadingAll) {

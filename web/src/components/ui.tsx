@@ -67,6 +67,11 @@ export function Popover({
       for (let n = anchor.parentElement; n && n !== document.body; n = n.parentElement) {
         const cs = getComputedStyle(n);
         if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+          // A clipping (overflow: hidden) box is never meant to scroll, but the browser scrolls it anyway
+          // to reveal a focused input that pokes out. Undo that, or every panel's content shifts sideways.
+          const hides = (v: string) => v === 'hidden' || v === 'clip';
+          if (hides(cs.overflowX) && n.scrollLeft) n.scrollLeft = 0;
+          if (hides(cs.overflowY) && n.scrollTop) n.scrollTop = 0;
           const r = n.getBoundingClientRect();
           b = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) };
           break;
