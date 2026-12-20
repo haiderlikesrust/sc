@@ -7,7 +7,8 @@ import { fmtNum } from '../lib/util';
 import { ProviderLogo } from '../lib/logos';
 import { Popover } from './ui';
 
-export function modelLabel(id: string, flagships?: ModelInfo[]) {
+export function modelLabel(id: string | undefined | null, flagships?: ModelInfo[]) {
+  if (!id) return '—'; // e.g. an Auto tier with no live models; must not crash the whole studio
   if (id === 'auto') return 'Auto';
   return flagships?.find((m) => m.id === id)?.name || id.split('/').pop() || id;
 }

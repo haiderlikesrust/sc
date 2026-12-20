@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FolderOpen, Moon, Pencil, Plus, Settings as Cog, Sun, Trash2, Zap, HardDrive, Check, PanelLeft } from 'lucide-react';
 import { app, toast, updateSettings, useApp } from '../lib/store';
-import { canOpenFolders, createProject, deleteProject, folderPermission, initWorkspace, openLocalFolder, openProject, reloadFromDisk, renameProject } from '../lib/workspace';
+import { canOpenFolders, createProject, deleteProject, folderPermission, initWorkspace, openLocalFolder, openProject, reloadFromDisk, renameProject, resumeDiskSync } from '../lib/workspace';
 import { downloadZip, importGitHub } from '../lib/importers';
 import { refreshPreview } from '../lib/preview';
 import { TEMPLATES } from '../lib/templates';
@@ -34,8 +34,10 @@ export function Studio() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        refreshPreview();
-        toast('Saved · preview refreshed');
+        refreshPreview().then(
+          () => toast('Saved · preview refreshed'),
+          (err) => toast(String(err?.message || err), 'error'),
+        );
       }
       if (mod && e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -182,7 +184,15 @@ function TopBar() {
         </Popover>
       )}
       {needsReconnect && (
-        <button className="btn sm" onClick={() => folderPermission(true).then((ok) => setNeedsReconnect(!ok))}>
+        <button
+          className="btn sm"
+          onClick={() =>
+            folderPermission(true).then((ok) => {
+              setNeedsReconnect(!ok);
+              if (ok) resumeDiskSync();
+            })
+          }
+        >
           <HardDrive size={13} /> Reconnect folder
         </button>
       )}

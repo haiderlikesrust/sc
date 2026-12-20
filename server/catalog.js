@@ -67,7 +67,7 @@ export async function refreshLive(force = false) {
   if (inflight) return inflight;
   inflight = (async () => {
     try {
-      const r = await fetch(`${config.openrouter.base}/models`, { headers: { 'User-Agent': 'solcode-studio' } });
+      const r = await fetch(`${config.openrouter.base}/models`, { headers: { 'User-Agent': 'solcode-studio' }, signal: AbortSignal.timeout(10_000) });
       if (!r.ok) throw new Error(`models ${r.status}`);
       const j = await r.json();
       live = new Map((j.data || []).map((m) => [m.id, m]));
@@ -102,9 +102,12 @@ export function flagships() {
 }
 
 export function autoTiers() {
-  return Object.fromEntries(
+  const tiers = Object.fromEntries(
     TIER_ORDER.map((k) => [k, { ...AUTO_TIERS[k], models: AUTO_TIERS[k].models.filter((id) => !live.size || live.has(id)) }]),
   );
+  // If OpenRouter retired every model in the lineup, keep the configured IDs rather than routing to nothing.
+  if (TIER_ORDER.every((k) => !tiers[k].models.length)) for (const k of TIER_ORDER) tiers[k].models = [...AUTO_TIERS[k].models];
+  return tiers;
 }
 
 /** All tool-capable OpenRouter text models, compact. */

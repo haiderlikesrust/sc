@@ -171,6 +171,7 @@ async function pumpPortalTx() {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ publicKey: keypair.publicKey.toBase58(), action: 'collectCreatorFee', priorityFee: 0.00001, pool: 'pump' }),
+    signal: AbortSignal.timeout(20_000),
   });
   if (r.status !== 200) throw new Error(`PumpPortal ${r.status}: ${(await r.text()).slice(0, 160)}`);
   const tx = VersionedTransaction.deserialize(new Uint8Array(await r.arrayBuffer()));
@@ -299,7 +300,7 @@ async function openrouterBalance() {
   if (!config.openrouter.key) return null;
   if (orCache.value && Date.now() - orCache.at < 5 * 60_000) return orCache.value;
   try {
-    const r = await fetch(`${config.openrouter.base}/credits`, { headers: { Authorization: `Bearer ${config.openrouter.key}` } });
+    const r = await fetch(`${config.openrouter.base}/credits`, { headers: { Authorization: `Bearer ${config.openrouter.key}` }, signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(String(r.status));
     const d = (await r.json()).data || {};
     orCache = { at: Date.now(), value: { totalUsd: d.total_credits ?? null, usedUsd: d.total_usage ?? null, remainingUsd: d.total_credits != null ? d.total_credits - d.total_usage : null } };

@@ -119,9 +119,16 @@ export function EditorPane({ view }: { view: 'code' | 'split' | 'preview' }) {
     setInline((s) => (s ? { ...s, busy: true } : s));
     try {
       const { text, route } = await inlineEdit(path, m.getValue(), start, end, instr.trim(), model);
-      ed.pushUndoStop();
-      ed.executeEdits('solcode', [{ range: sel, text, forceMoveMarkers: true }]);
-      ed.pushUndoStop();
+      if (m.isDisposed()) throw new Error('The file was closed before the edit came back');
+      if (ed.getModel() === m) {
+        ed.pushUndoStop();
+        ed.executeEdits('solcode', [{ range: sel, text, forceMoveMarkers: true }]);
+        ed.pushUndoStop();
+      } else {
+        // The user switched files while waiting: patch the original file, not the one now open.
+        m.pushEditOperations([], [{ range: sel, text, forceMoveMarkers: true }], () => null);
+        writeFile(path, m.getValue(), 'user');
+      }
       toast(`Edited with ${route?.model?.split('/').pop() || 'AI'} · Ctrl+Z to undo`);
       setInline(null);
       ed.focus();
@@ -177,7 +184,9 @@ export function EditorPane({ view }: { view: 'code' | 'split' | 'preview' }) {
               ) : (
                 <>
                   <Editor
-                    path={active}
+                    // Namespace models per project: Monaco keeps one model per path, so two projects
+                    // with src/App.tsx would otherwise share undo history.
+                    path={`${project.id}/${active}`}
                     language={languageOf(active)}
                     value={content}
                     theme={dark ? 'solcode-dark' : 'solcode-light'}

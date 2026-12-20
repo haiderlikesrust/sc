@@ -162,10 +162,17 @@ export async function streamChat(req: ChatRequest, h: StreamHandlers, signal?: A
         if (Array.isArray(d.reasoning_details)) mergeReasoningDetails(out.reasoningDetails, d.reasoning_details);
         if (Array.isArray(d.tool_calls)) {
           for (const tc of d.tool_calls) {
-            const idx = typeof tc.index === 'number' ? tc.index : calls.length;
+            // Some providers omit `index`: match by id, else continue the last call (or start the first).
+            let idx = typeof tc.index === 'number' ? tc.index : -1;
+            if (idx < 0) {
+              const byId = tc.id ? calls.findIndex((c) => c?.id === tc.id) : -1;
+              idx = byId >= 0 ? byId : tc.id || !calls.length ? calls.length : calls.length - 1;
+            }
             const cur = (calls[idx] ||= { id: '', type: 'function', function: { name: '', arguments: '' } });
             if (tc.id) cur.id = tc.id;
-            if (tc.function?.name) cur.function.name += tc.function.name;
+            // …and some resend the full name in every chunk; only append genuinely new pieces.
+            const nm = tc.function?.name;
+            if (nm && cur.function.name !== nm) cur.function.name += nm;
             if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
           }
           h.onToolCalls?.(calls.filter(Boolean).map((c) => ({ ...c, function: { ...c.function } })));

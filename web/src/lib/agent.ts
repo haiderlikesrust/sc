@@ -145,9 +145,24 @@ export async function sendMessage(text: string, opts: { mode: Mode; model: strin
 }
 
 async function runLoop(mode: Mode, model: string) {
+  const projectId = project().id;
   const threadId = project().activeThreadId;
-  controller = new AbortController();
-  const signal = controller.signal;
+  const ac = new AbortController();
+  controller = ac;
+  const signal = ac.signal;
+  // The run belongs to this project + chat. If the user opens another project or deletes the chat
+  // mid-run, stop: otherwise tool calls would write files into whatever project is open now.
+  const here = () => {
+    const p = app.get().project;
+    return p?.id === projectId && p.threads.some((x) => x.id === threadId);
+  };
+  let left = false;
+  const unsub = app.subscribe(() => {
+    if (!left && !here()) {
+      left = true;
+      ac.abort();
+    }
+  });
   app.set({ running: true });
   let toolErrors = 0;
   let turnTier: string | undefined;
@@ -155,13 +170,15 @@ async function runLoop(mode: Mode, model: string) {
 
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
-      const t = project().threads.find((x) => x.id === threadId)!;
+      const t = here() ? project().threads.find((x) => x.id === threadId) : undefined;
+      if (!t) break;
       const ctx = buildContext(t, mode);
       const aid = uid();
       const assistant: ChatMessage = { id: aid, role: 'assistant', content: '', meta: { streaming: true, startedAt: Date.now(), mode } };
       mutateThread((x) => ({ ...x, messages: [...x.messages, assistant] }), threadId);
 
       let pending = false;
+      let closed = false; // set once the final message is written; late frames must not overwrite it
       let live: Partial<ChatMessage> = {};
       const patch = (p: Partial<ChatMessage>) => {
         live = { ...live, ...p };
@@ -169,6 +186,7 @@ async function runLoop(mode: Mode, model: string) {
         pending = true;
         requestAnimationFrame(() => {
           pending = false;
+          if (closed) return;
           const snap = live;
           mutateThread((x) => ({ ...x, messages: x.messages.map((m) => (m.id === aid ? { ...m, ...snap, meta: { ...m.meta, ...snap.meta } } : m)) }), threadId);
         });
@@ -204,7 +222,9 @@ async function runLoop(mode: Mode, model: string) {
         tool_calls: res.toolCalls.length ? res.toolCalls : undefined,
         meta: { ...assistant.meta, streaming: false, finishedAt: Date.now(), route: res.route || undefined, usage: res.usage || undefined, error: res.error && res.error !== 'Stopped' ? res.error : undefined },
       };
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      // No waiting on requestAnimationFrame here: it never fires in a background tab, which froze
+      // the agent whenever the user switched tabs.
+      closed = true;
       mutateThread(
         (x) => ({
           ...x,
@@ -223,7 +243,7 @@ async function runLoop(mode: Mode, model: string) {
       if (res.error || signal.aborted || !res.toolCalls.length) break;
 
       for (const call of res.toolCalls) {
-        if (signal.aborted) break;
+        if (signal.aborted || !here()) break;
         const r = await runTool(call.function.name, call.function.arguments, mode);
         if (['write_file', 'edit_file', 'delete_path', 'move_path'].includes(call.function.name) && r.ui.ok) wrote = true;
         toolErrors = r.ui.ok ? 0 : toolErrors + 1;
@@ -234,8 +254,10 @@ async function runLoop(mode: Mode, model: string) {
       if (step === MAX_STEPS - 1) toast(`Paused after ${MAX_STEPS} steps — say “continue” to keep going`);
     }
   } finally {
+    unsub();
+    if (left) toast('Agent stopped — you switched project or deleted its chat');
     app.set({ running: false });
-    controller = null;
+    if (controller === ac) controller = null;
     if (wrote && app.get().settings.autoPreview) refreshPreview().catch(() => {});
     refreshMe();
   }
@@ -243,6 +265,7 @@ async function runLoop(mode: Mode, model: string) {
 
 // ── compaction ──────────────────────────────────────────────
 export async function compactThread() {
+  if (app.get().running) return toast('Wait for the agent to finish, then compact');
   const t = thread();
   if (!t || t.messages.length < 4) return toast('Nothing to compact yet');
   const transcript = t.messages

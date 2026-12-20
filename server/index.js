@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,12 +29,16 @@ app.get('/api/config', (_req, res) => {
 });
 
 app.get('/api/models', async (req, res) => {
-  await refreshLive();
-  res.json({
-    auto: { id: 'auto', name: `${config.brand.name} Auto`, tiers: autoTiers() },
-    flagships: flagships(),
-    all: req.query.all ? allModels() : undefined,
-  });
+  try {
+    await refreshLive();
+    res.json({
+      auto: { id: 'auto', name: `${config.brand.name} Auto`, tiers: autoTiers() },
+      flagships: flagships(),
+      all: req.query.all ? allModels() : undefined,
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 app.get('/api/me', async (req, res) => {
@@ -52,9 +57,19 @@ app.get('/api/treasury', async (_req, res) => {
   }
 });
 
+const sameSecret = (given, expected) => {
+  const a = Buffer.from(String(given || ''));
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
 app.post('/api/treasury/run', async (req, res) => {
-  if (!config.adminToken || req.headers['x-admin-token'] !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
-  res.json(await runCycle({ dryRun: Boolean(req.body?.dryRun), force: Boolean(req.body?.force) }));
+  if (!config.adminToken || !sameSecret(req.headers['x-admin-token'], config.adminToken)) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    res.json(await runCycle({ dryRun: Boolean(req.body?.dryRun), force: Boolean(req.body?.force) }));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 mountAuth(app);
@@ -68,6 +83,17 @@ if (fs.existsSync(path.join(dist, 'index.html'))) {
   app.use(express.static(dist, { index: false, maxAge: '1h', setHeaders: (res, p) => p.endsWith('sw.js') && res.setHeader('Cache-Control', 'no-cache') }));
   app.get(/^\/(?!api\/|preview\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 }
+
+// Last-resort error handler (bad JSON bodies, thrown sync errors): JSON for the API, never a stack trace.
+app.use((err, req, res, _next) => {
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) console.error('[http]', req.method, req.path, err);
+  if (res.headersSent) return res.end();
+  res.status(status).json({ error: status >= 500 ? 'Internal error' : err.message });
+});
+
+// Express 4 does not catch rejected async handlers; log them instead of letting Node exit.
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
 
 app.listen(config.port, () => {
   console.log(`\n  ☀  ${config.brand.name} API on http://localhost:${config.port}`);

@@ -9,6 +9,7 @@ import { parsePubkey } from './solana.js';
 const COOKIE = 'sr_session';
 const SESSION_DAYS = 14;
 const nonces = new Map(); // nonce -> { wallet, message, exp }
+const MAX_NONCES = 10_000; // bounds memory if someone spams /api/auth/nonce
 
 setInterval(() => {
   const now = Date.now();
@@ -25,9 +26,11 @@ function sign(payload) {
 
 function verifyToken(token) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
-  const [body, mac] = token.split('.');
-  const expected = hmac(body);
-  if (mac.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return null;
+  const [body, mac = ''] = token.split('.');
+  // Compare bytes, not string lengths: a multi-byte char would make timingSafeEqual throw.
+  const a = Buffer.from(mac);
+  const b = Buffer.from(hmac(body));
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (!p.w || !p.exp || p.exp < Date.now()) return null;
@@ -41,7 +44,14 @@ export function parseCookies(header = '') {
   const out = {};
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const name = part.slice(0, i).trim();
+    const raw = part.slice(i + 1).trim();
+    try {
+      out[name] = decodeURIComponent(raw);
+    } catch {
+      out[name] = raw; // malformed %-escape (any cookie on the domain): keep it raw instead of throwing
+    }
   }
   return out;
 }
@@ -79,6 +89,7 @@ export function mountAuth(app) {
       `Nonce: ${nonce}`,
       `Issued At: ${new Date().toISOString()}`,
     ].join('\n');
+    if (nonces.size >= MAX_NONCES) nonces.delete(nonces.keys().next().value); // drop the oldest
     nonces.set(nonce, { wallet, message, exp: Date.now() + 5 * 60_000 });
     res.json({ nonce, message });
   });
@@ -86,7 +97,7 @@ export function mountAuth(app) {
   app.post('/api/auth/verify', (req, res) => {
     const { nonce, signature, wallet } = req.body || {};
     const entry = nonces.get(nonce);
-    if (!entry || entry.wallet !== wallet) return res.status(400).json({ error: 'Sign-in expired — try again' });
+    if (!entry || entry.exp < Date.now() || entry.wallet !== wallet) return res.status(400).json({ error: 'Sign-in expired — try again' });
     nonces.delete(nonce);
     let ok = false;
     try {

@@ -34,18 +34,21 @@ export async function tokenHoldings(wallet) {
   const hit = holdingsCache.get(wallet);
   if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.amount;
   let amount = 0;
+  let ttl = 5 * 60 * 1000;
   try {
     const res = await connection.getParsedTokenAccountsByOwner(new PublicKey(wallet), {
       mint: new PublicKey(config.token.mint),
     });
     for (const { account } of res.value) {
-      amount += Number(account.data?.parsed?.info?.tokenAmount?.uiAmount || 0);
+      const t = account.data?.parsed?.info?.tokenAmount;
+      amount += Number(t?.uiAmountString ?? t?.uiAmount ?? 0);
     }
   } catch (e) {
     console.warn('[solana] holdings lookup failed:', e.message);
     if (hit) return hit.amount;
+    ttl = 30 * 1000; // an RPC blip must not pin a holder to 0 tokens for 5 minutes
   }
-  holdingsCache.set(wallet, { at: Date.now(), amount });
+  holdingsCache.set(wallet, { at: Date.now() - (5 * 60 * 1000 - ttl), amount });
   return amount;
 }
 

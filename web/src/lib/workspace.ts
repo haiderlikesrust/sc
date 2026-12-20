@@ -24,14 +24,25 @@ export const thread = () => {
 };
 
 // ── persistence ─────────────────────────────────────────────
-const persist = debounce(async () => {
-  const p = app.get().project;
-  if (!p) return;
-  await idb.set('project:' + p.id, p);
-  const metas = app.get().projects.map((m) => (m.id === p.id ? { ...m, name: p.name, updatedAt: p.updatedAt, linked: p.linked } : m));
+// Unsaved project snapshots by id. Keyed so that switching projects inside the debounce window
+// still saves the one you just left (the old version only saved whichever project was open).
+const dirty = new Map<string, Project>();
+
+async function flushPersist() {
+  if (!dirty.size) return;
+  const batch = [...dirty.values()];
+  dirty.clear();
+  for (const p of batch) await idb.set('project:' + p.id, p);
+  const byId = new Map(batch.map((p) => [p.id, p]));
+  const metas = app.get().projects.map((m) => {
+    const p = byId.get(m.id);
+    return p ? { ...m, name: p.name, updatedAt: p.updatedAt, linked: p.linked } : m;
+  });
   app.set({ projects: metas });
   await idb.set('projects', metas);
-}, 500);
+}
+const persist = debounce(() => void flushPersist().catch((e) => toast(`Could not save: ${e?.message || e}`, 'error')), 500);
+window.addEventListener('pagehide', () => void flushPersist());
 
 export function mutate(fn: (p: Project) => Project, opts: { touch?: boolean } = {}) {
   const cur = app.get().project;
@@ -39,6 +50,7 @@ export function mutate(fn: (p: Project) => Project, opts: { touch?: boolean } = 
   const next = fn(cur);
   if (opts.touch !== false) next.updatedAt = Date.now();
   app.set({ project: next });
+  dirty.set(next.id, next);
   persist();
 }
 
@@ -345,6 +357,8 @@ const flushDisk = debounce(async () => {
     const pr = app.get().project;
     if (!h || !pr || pr.id !== pid) continue;
     if ((await h.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+      // Keep this and the remaining writes queued; they go out on the next save after reconnecting.
+      for (const [k, v] of jobs.slice(jobs.findIndex(([j]) => j === key))) diskQueue.set(k, v);
       toast('Click “Reconnect folder” to keep saving to disk', 'error');
       return;
     }
@@ -363,6 +377,11 @@ const flushDisk = debounce(async () => {
     }
   }
 }, 300);
+
+/** After the user re-grants folder access, push out anything that queued up meanwhile. */
+export function resumeDiskSync() {
+  if (diskQueue.size) flushDisk();
+}
 
 function queueDisk(path: string) {
   const p = app.get().project;

@@ -62,6 +62,21 @@ function sanitize(body) {
 
 export function mountChat(app) {
   app.post('/api/chat', async (req, res) => {
+    try {
+      await handleChat(req, res);
+    } catch (e) {
+      console.error('[chat]', e);
+      if (!res.headersSent) res.status(500).json({ error: 'Something went wrong — please retry.' });
+      else if (!res.writableEnded) {
+        sse(res, { solcode: { type: 'error', message: 'Something went wrong — please retry.' } });
+        res.end('data: [DONE]\n\n');
+      }
+    }
+  });
+}
+
+async function handleChat(req, res) {
+  {
     const ip = clientIp(req);
     if (rateLimited(ip)) return res.status(429).json({ error: 'Slow down a little — too many requests this minute.' });
 
@@ -129,6 +144,7 @@ export function mountChat(app) {
     let usage = null;
     let servedModel = decision.model;
     let outChars = 0;
+    let streamed = false; // did a model actually start answering? (no charge for failed connects)
     const inChars = JSON.stringify(input.messages).length;
 
     try {
@@ -156,6 +172,7 @@ export function mountChat(app) {
         return res.end();
       }
 
+      streamed = true;
       const reader = upstream.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
@@ -190,7 +207,7 @@ export function mountChat(app) {
     const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
     const rawCost = typeof usage?.cost === 'number' ? usage.cost : estimateCost(servedModel, tokensIn, tokensOut, cached);
     let charged = 0;
-    if (!byok) charged = charge(who, rawCost, { model: servedModel, tokensIn, tokensOut, cached });
+    if (!byok && (streamed || usage)) charged = charge(who, rawCost, { model: servedModel, tokensIn, tokensOut, cached });
 
     finished = true;
     if (!res.writableEnded) {
@@ -212,5 +229,5 @@ export function mountChat(app) {
       res.write('data: [DONE]\n\n');
       res.end();
     }
-  });
+  }
 }

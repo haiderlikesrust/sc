@@ -135,6 +135,7 @@ function readFile(path: string, start?: number, end?: number): ToolResult {
   let s = Math.max(1, Number(start) || 1);
   let e = Math.min(total, Number(end) || total);
   let note = '';
+  if (total && s > total) return fail('read_file', `${p} has only ${total} lines; start_line ${s} is past the end.`, p);
   if (e - s + 1 > MAX_READ) {
     e = s + MAX_READ - 1;
     note = `\n[showing ${s}-${e} of ${total} lines — use start_line/end_line for more]`;

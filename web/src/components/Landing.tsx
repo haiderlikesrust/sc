@@ -20,7 +20,12 @@ export function Landing() {
   useEffect(() => {
     const on = () => setScrolled(window.scrollY > 8);
     window.addEventListener('scroll', on, { passive: true });
-    if (location.hash) setTimeout(() => document.querySelector(location.hash)?.scrollIntoView({ behavior: 'smooth' }), 300);
+    if (location.hash)
+      setTimeout(() => {
+        try {
+          document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView({ behavior: 'smooth' });
+        } catch {} // malformed hash: just don't scroll
+      }, 300);
     return () => window.removeEventListener('scroll', on);
   }, []);
   useReveal([flagships.length, Boolean(models), Boolean(t)]);

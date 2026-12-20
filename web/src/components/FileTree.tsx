@@ -7,6 +7,8 @@ import { downloadZip, readDroppedFiles } from '../lib/importers';
 import { ext, normPath } from '../lib/util';
 import { refreshPreview } from '../lib/preview';
 
+const NO_CHANGES: string[] = []; // stable fallback: a fresh [] per render makes useSyncExternalStore loop
+
 interface Node {
   name: string;
   path: string;
@@ -18,10 +20,12 @@ function buildTree(paths: string[]): Node[] {
   const root: Node = { name: '', path: '', dir: true, children: [] };
   for (const p of paths) {
     const parts = p.split('/');
+    // A folder made with “New folder” is stored as folder/.keep: create the folder, hide the marker.
+    if (parts[parts.length - 1] === '.keep') parts.pop();
     let cur = root;
     parts.forEach((part, i) => {
       const path = parts.slice(0, i + 1).join('/');
-      const isDir = i < parts.length - 1;
+      const isDir = i < parts.length - 1 || p.endsWith('/.keep');
       let n = cur.children.find((c) => c.name === part && c.dir === isDir);
       if (!n) {
         n = { name: part, path, dir: isDir, children: [] };
@@ -51,9 +55,9 @@ function FileIcon({ name }: { name: string }) {
 export function FileTree() {
   const fileMap = useApp((s) => s.project!.files);
   const active = useApp((s) => s.project!.activeFile);
-  const changed = useApp((s) => s.project!.changed || []);
+  const changed = useApp((s) => s.project!.changed || NO_CHANGES);
   const project = useApp((s) => s.project!);
-  const tree = useMemo(() => buildTree(Object.keys(fileMap).filter((p) => !p.endsWith('/.keep'))), [fileMap]);
+  const tree = useMemo(() => buildTree(Object.keys(fileMap)), [fileMap]);
   const [open, setOpen] = useState<Set<string>>(() => new Set(['src', 'app', 'components', 'public']));
   const [creating, setCreating] = useState<null | 'file' | 'folder'>(null);
   const [renaming, setRenaming] = useState<string | null>(null);

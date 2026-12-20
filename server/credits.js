@@ -21,7 +21,12 @@ function bucket(key) {
 
 function globalBucket() {
   const d = today();
-  if (store.data.global.day !== d) store.data.global = { day: d, usd: 0, requests: 0 };
+  if (store.data.global.day !== d) {
+    store.data.global = { day: d, usd: 0, requests: 0 };
+    // New UTC day: drop yesterday's per-IP/per-wallet buckets so db.json doesn't grow forever.
+    for (const [k, u] of Object.entries(store.data.usage)) if (u.day !== d) delete store.data.usage[k];
+    store.save();
+  }
   return store.data.global;
 }
 
